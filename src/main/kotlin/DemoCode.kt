@@ -1,24 +1,24 @@
 @file:Suppress("DuplicatedCode")
 
-import naksha.base.Int64
 import naksha.base.Platform
 import naksha.base.PlatformMap
 import naksha.geo.HereTile
 import naksha.model.IStorage
+import naksha.model.IReadSession
 import naksha.model.Naksha
 import naksha.model.RandomFeatures
 import naksha.model.objects.NakshaCollection
 import naksha.model.objects.NakshaFeature
-import naksha.model.objects.NakshaMap
+import naksha.model.objects.XyzMembers
 import naksha.model.request.ReadFeatures
 import naksha.model.request.SuccessResponse
 import naksha.model.request.Write
 import naksha.model.request.WriteRequest
-import naksha.model.request.query.DoubleOp
-import naksha.model.request.query.TagOr
-import naksha.model.request.query.TagValueIsDouble
-import java.nio.file.Files
-import java.nio.file.Paths
+import naksha.model.request.ops.And
+import naksha.model.request.ops.Gte
+import naksha.model.request.ops.Lte
+import naksha.model.request.ops.Or
+import naksha.model.request.ops.TagListContains
 import kotlin.math.max
 
 fun printTupleNumber(response: SuccessResponse) {
@@ -33,8 +33,8 @@ fun printFeatureId(response: SuccessResponse) {
     println("---< feature-ids, size: ${response.features.size}")
     for (feature in response.features) {
         check(feature != null)
-        //println("\t{id:\"${feature.id}\"}")
-        println("\t{\"id\":\"${feature.id}\", \"feature-number\":\"${feature.tupleNumber.featureNumber}\"}")
+        val featureNumber = feature.tupleNumber?.featureNumber?.let { "\"$it\"" }
+        println("\t{\"id\":\"${feature.id}\", \"feature-number\":$featureNumber}")
     }
 }
 
@@ -46,19 +46,16 @@ fun printFeature(response: SuccessResponse) {
     }
 }
 
-fun printMeasure(msg: String, amount: Int, startNanos: Int64, endNanos: Int64 = Platform.currentNanos()) {
-    val seconds = (max(1L, (endNanos - startNanos).toLong()).toDouble() / 1_000_000_000)
+fun printMeasure(msg: String, amount: Int, startNanos: Long, endNanos: Long = Platform.currentNanos()) {
+    val seconds = max(1L, endNanos - startNanos).toDouble() / 1_000_000_000
     println(msg)
     println("\tThis took %.2f seconds, therefore %.2f per second".format(seconds, max(0, amount)/seconds))
 }
 
 fun loadTextResource(filename: String): String {
     val classLoader = Thread.currentThread().contextClassLoader
-    val txtPath = classLoader.getResource(filename)
-    requireNotNull(txtPath)
-    val txt = Files.readString(Paths.get(txtPath.toURI()))
-    requireNotNull(txt)
-    return txt
+    val input = checkNotNull(classLoader.getResourceAsStream(filename)) { "Missing resource: $filename" }
+    return input.bufferedReader(Charsets.UTF_8).use { it.readText() }
 }
 
 fun loadFeatureFromResource(filename: String): NakshaFeature {
@@ -72,22 +69,20 @@ fun loadFeatureFromResource(filename: String): NakshaFeature {
     return feature
 }
 
-fun writeFeature(storage: IStorage, mapId: String, collectionId: String, feature: NakshaFeature) : NakshaFeature{
-    storage.newWriteSession().use { session ->
-        // Gather map and collection.
-        val map = session.getMapById(mapId)
-        requireNotNull(map)
-        val collection = session.getCollectionById(map, collectionId)
-        requireNotNull(collection)
+/** Resolves the collection descriptor used by feature writes. @since 3.0 */
+private fun getCollection(session: IReadSession, catalogId: String, collectionId: String): NakshaCollection {
+    val catalog = checkNotNull(session.getCatalogById(catalogId)) { "Unknown catalog: $catalogId" }
+    return checkNotNull(session.getCollectionById(catalog, collectionId)) { "Unknown collection: $collectionId" }
+}
 
-        // Insert it into topology collection.
+fun writeFeature(storage: IStorage, catalogId: String, collectionId: String, feature: NakshaFeature) : NakshaFeature{
+    storage.newWriteSession().use { session ->
+        val collection = getCollection(session, catalogId, collectionId)
         val writeReq = WriteRequest().add(
             Write().createFeature(collection, feature)
         )
-        val writeResp = session.execute(writeReq)
-        require(writeResp is SuccessResponse) {
-            println(writeResp)
-        }
+        val writeResp = session.executeWrite(writeReq)
+        check(writeResp is SuccessResponse) { writeResp }
         session.commit()
         val f = writeResp.features[0]
         requireNotNull(f)
@@ -95,26 +90,21 @@ fun writeFeature(storage: IStorage, mapId: String, collectionId: String, feature
     }
 }
 
-fun insert_topologies_from_resources(storage: IStorage, mapId: String, collectionId: String) {
+fun insert_topologies_from_resources(storage: IStorage, catalogId: String, collectionId: String) {
     println("Insert topologies from resources")
     val topology_urn_org = loadFeatureFromResource("topology_urn_id.json")
-    val topology_urn = writeFeature(storage, mapId, collectionId, topology_urn_org)
+    val topology_urn = writeFeature(storage, catalogId, collectionId, topology_urn_org)
     assert(topology_urn.id == topology_urn_org.id)
 
     val topology_number_org = loadFeatureFromResource("topology_numeric_id.json")
-    val topology_number = writeFeature(storage, mapId, collectionId, topology_number_org)
+    val topology_number = writeFeature(storage, catalogId, collectionId, topology_number_org)
     assert(topology_number.id == topology_number_org.id)
 }
 
-fun write_random_features(storage: IStorage, mapId: String, collectionId: String, amount: Int) {
+fun write_random_features(storage: IStorage, catalogId: String, collectionId: String, amount: Int) {
     println("Insert $amount random features")
     storage.newWriteSession().use { session ->
-        // Gather map and collection.
-        val map = session.getMapById(mapId)
-        requireNotNull(map)
-        val collection = session.getCollectionById(map, collectionId)
-        requireNotNull(collection)
-
+        val collection = getCollection(session, catalogId, collectionId)
         // Insert features with id `0` to `amount - 1` into collection:
         val writeReq = WriteRequest()
         for (i in 0 until amount) {
@@ -125,10 +115,8 @@ fun write_random_features(storage: IStorage, mapId: String, collectionId: String
             feature.properties.xyz.tags += "group:=$group"
             writeReq.add(Write().createFeature(collection, feature))
         }
-        val writeResp = session.execute(writeReq)
-        require(writeResp is SuccessResponse) {
-            println(writeResp)
-        }
+        val writeResp = session.executeWrite(writeReq)
+        check(writeResp is SuccessResponse) { writeResp }
         session.commit()
     }
 }
@@ -139,7 +127,7 @@ fun get_or_create(requests: ArrayList<WriteRequest>, limit: Int = 10_000): Write
         requests.add(request)
         return request
     }
-    var request = requests.last
+    var request = requests.last()
     if (request.writes.size >= limit) {
         request = WriteRequest()
         requests.add(request)
@@ -147,16 +135,9 @@ fun get_or_create(requests: ArrayList<WriteRequest>, limit: Int = 10_000): Write
     return request
 }
 
-fun write_random_features_parallel(storage: IStorage, mapId: String, collectionId: String, amount: Int, partitions: Int) {
+fun write_random_features_parallel(storage: IStorage, catalogId: String, collectionId: String, amount: Int, partitions: Int) {
     println("Insert $amount random features into $partitions partitions")
-    val map: NakshaMap
-    val collection: NakshaCollection
-    storage.newWriteSession().use { session ->
-        // Gather map and collection.
-        map = requireNotNull(session.getMapById(mapId))
-        collection = requireNotNull(session.getCollectionById(map, collectionId))
-    }
-
+    val collection = storage.newReadSession().use { getCollection(it, catalogId, collectionId) }
     // Insert features with id `1` to `amount` into topology collection:
     print("Generate random features ...")
     val requests_by_partitions = Array(partitions) { ArrayList<WriteRequest>() }
@@ -183,7 +164,7 @@ fun write_random_features_parallel(storage: IStorage, mapId: String, collectionI
             for (request in requests) {
                 storage.newWriteSession().use { thread_local_session ->
                     println("Insert ${request.writes.size} features into partition $i ...")
-                    val response = thread_local_session.execute(request)
+                    val response = thread_local_session.executeWrite(request)
                     if (response !is SuccessResponse) {
                         println(response)
                     } else {
@@ -206,73 +187,43 @@ fun write_random_features_parallel(storage: IStorage, mapId: String, collectionI
     printMeasure("Import of $amount random features in parallel done", amount, startNanos)
 }
 
-fun read_all_features(storage: IStorage, mapId: String, collectionId: String) : SuccessResponse {
+fun read_all_features(storage: IStorage, catalogId: String, collectionId: String) : SuccessResponse {
     storage.newReadSession().use { session ->
-        // Gather map and collection.
-        val map = session.getMapById(mapId)
-        requireNotNull(map)
-        val collection = session.getCollectionById(map, collectionId)
-        requireNotNull(collection)
-
-        // Insert it into topology collection.
         val readReq = ReadFeatures()
-        readReq.mapId = mapId
-        readReq.collectionIds += collectionId
-        val readResp = session.execute(readReq)
-        require(readResp is SuccessResponse) {
-            // In error case, show error:
-            println(readResp)
-        }
+        readReq.catalogId = catalogId
+        readReq.collectionId = collectionId
+        val readResp = session.executeRead(readReq)
+        check(readResp is SuccessResponse) { readResp }
         return readResp
     }
 }
 
-fun find_features_by_ref_quad(storage: IStorage, mapId: String, collectionId: String, tile: HereTile) : SuccessResponse {
+fun find_features_by_ref_quad(storage: IStorage, catalogId: String, collectionId: String, tile: HereTile) : SuccessResponse {
     storage.newReadSession().use { session ->
-        // Gather map and collection.
-        val map = session.getMapById(mapId)
-        requireNotNull(map)
-        val collection = session.getCollectionById(map, collectionId)
-        requireNotNull(collection)
-
-        // Insert it into topology collection.
         val readReq = ReadFeatures()
-        readReq.mapId = mapId
-        readReq.collectionIds += collectionId
-        readReq.query.refTiles += tile.intKey
-        val readResp = session.execute(readReq)
-        require(readResp is SuccessResponse) {
-            println(readResp)
-        }
+        readReq.catalogId = catalogId
+        readReq.collectionId = collectionId
+        readReq.queryMembers = And(
+            Gte(XyzMembers.XyzHereTile, tile.maxLevelLowerBound().intKey),
+            Lte(XyzMembers.XyzHereTile, tile.maxLevelUpperBound().intKey),
+        )
+        val readResp = session.executeRead(readReq)
+        check(readResp is SuccessResponse) { readResp }
         return readResp
     }
 }
 
-fun find_features_by_group(storage: IStorage, mapId: String, collectionId: String, vararg groups: Int) : SuccessResponse {
+fun find_features_by_group(storage: IStorage, catalogId: String, collectionId: String, vararg groups: Int) : SuccessResponse {
     storage.newReadSession().use { session ->
-        // Gather map and collection.
-        val map = session.getMapById(mapId)
-        requireNotNull(map)
-        val collection = session.getCollectionById(map, collectionId)
-        requireNotNull(collection)
-
-        // Insert it into topology collection.
         val readReq = ReadFeatures()
-        readReq.mapId = mapId
-        readReq.collectionIds += collectionId
-        if (groups.size == 1) {
-            readReq.query.tags = TagValueIsDouble("group", DoubleOp.EQ, groups[0].toDouble())
-        } else if (groups.size > 1) {
-            val or = TagOr()
-            for (group in groups) {
-                or += TagValueIsDouble("group", DoubleOp.EQ, group.toDouble())
-            }
-            readReq.query.tags = or
+        readReq.catalogId = catalogId
+        readReq.collectionId = collectionId
+        if (groups.isNotEmpty()) {
+            val matches = Array(groups.size) { TagListContains(XyzMembers.XyzTags, "group:=${groups[it]}") }
+            readReq.queryMembers = if (matches.size == 1) matches[0] else Or(*matches)
         }
-        val readResp = session.execute(readReq)
-        require(readResp is SuccessResponse) {
-            println(readResp)
-        }
+        val readResp = session.executeRead(readReq)
+        check(readResp is SuccessResponse) { readResp }
         return readResp
     }
 }

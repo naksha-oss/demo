@@ -20,5 +20,6 @@
     "connectionLimit": 1000
   }],
   "create": true,
-  "upgrade": true
+  "upgrade": true,
+  "maintenanceJobs": false
 }

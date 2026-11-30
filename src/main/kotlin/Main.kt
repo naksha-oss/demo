@@ -3,9 +3,9 @@
 import naksha.base.Platform
 import naksha.geo.HereTile
 import naksha.model.*
+import naksha.model.objects.NakshaCatalog
 import naksha.model.objects.NakshaCollection
 import naksha.model.objects.NakshaFeature
-import naksha.model.objects.NakshaMap
 import naksha.model.objects.NakshaStorage
 import naksha.model.request.FeatureTuple
 import naksha.model.request.SuccessResponse
@@ -16,7 +16,7 @@ import kotlin.system.exitProcess
 
 const val APP_NAME = "demo_app"
 const val APP_ID = "demo_app"
-const val MAP_ID = "demo_map"
+const val CATALOG_ID = "demo_catalog"
 const val COLLECTION_ID = "demo_collection"
 const val PARTITIONS = 12
 
@@ -42,24 +42,26 @@ fun main(vararg args: String) {
         "import_parallel" -> if (args.size > 1) do_import_parallel(storage, args[1].toInt()) else do_import_parallel(storage)
         "all_features" -> {
             // Requires override of IntelliJ cyclic buffer size to see all!
-            val response = read_all_features(storage, MAP_ID, COLLECTION_ID)
+            val response = read_all_features(storage, CATALOG_ID, COLLECTION_ID)
             printTupleNumber(response)
         }
         "find_ref_quad" -> {
             if (args.size < 4) {
                 println("Please use 'find_ref_quad` with arguments:")
                 println("\tfind_ref_quad <longitude> <latitude> <level>")
+                return
             }
             val lon = args[1].toDouble()
             val lat = args[2].toDouble()
             val level = args[3].toInt()
-            val response = find_features_by_ref_quad(storage, MAP_ID, COLLECTION_ID, HereTile(lon, lat, level))
+            val response = find_features_by_ref_quad(storage, CATALOG_ID, COLLECTION_ID, HereTile(lon, lat, level))
             printFeatureId(response)
         }
         "find_groups" -> {
             if (args.size < 2) {
                 println("Please use 'find_groups` with at least one argument:")
                 println("\tfind_groups <group-number>...")
+                return
             }
             val groups = IntArray(args.size-1) { i ->
                 args[i+1].toInt()
@@ -75,55 +77,44 @@ fun main(vararg args: String) {
 
 fun do_init(storage: IStorage) {
     storage.newWriteSession().use { session ->
-        // Create the map.
-        var request = WriteRequest()
-        request.add(Write().createMap(NakshaMap(MAP_ID)))
-        var response = session.execute(request)
-        check(response is SuccessResponse) {
-            println(response)
-        }
-        session.commit()
-
-        // Create the collection.
-        request = WriteRequest()
-        request.add(Write().createCollection(NakshaCollection(
+        val catalog = NakshaCatalog(storage.id, CATALOG_ID)
+        val collection = NakshaCollection(
             id = COLLECTION_ID,
-            mapId = MAP_ID,
+            catalogId = CATALOG_ID,
             partitions = PARTITIONS,
-        ).withIndices("id", "here_tile", "tags", "ref_point", "gist_geo_2d")))
-        response = session.execute(request)
-        check(response is SuccessResponse) {
-            println(response)
-        }
+        ).withXyzMembers().withXyzIndices()
+        val request = WriteRequest()
+            .add(Write().createCatalog(catalog))
+            .add(Write().createCollection(collection))
+        val response = session.executeWrite(request)
+        check(response is SuccessResponse) { response }
         session.commit()
     }
 }
 
 fun do_clear(storage: IStorage) {
     storage.newWriteSession().use { session ->
-        val map = session.getMapById(MAP_ID)
-        if (map != null) {
+        val catalog = session.getCatalogById(CATALOG_ID)
+        if (catalog != null) {
             val request = WriteRequest()
-            request.add(Write().deleteMap(map, false))
-            val response = session.execute(request)
-            check(response is SuccessResponse) {
-                println(response)
-            }
+            request.add(Write().deleteCatalog(catalog, false))
+            val response = session.executeWrite(request)
+            check(response is SuccessResponse) { response }
             session.commit()
         }
     }
 }
 
 fun do_import(storage: IStorage, amount: Int = 20_000) {
-    write_random_features(storage, MAP_ID, COLLECTION_ID, amount)
+    write_random_features(storage, CATALOG_ID, COLLECTION_ID, amount)
 }
 
 fun do_import_parallel(storage: IStorage, amount: Int = 200_000) {
-    write_random_features_parallel(storage, MAP_ID, COLLECTION_ID, amount, PARTITIONS)
+    write_random_features_parallel(storage, CATALOG_ID, COLLECTION_ID, amount, PARTITIONS)
 }
 
 fun do_find_groups(storage: IStorage, groups: IntArray) {
-    val response = find_features_by_group(storage, MAP_ID, COLLECTION_ID, *groups)
+    val response = find_features_by_group(storage, CATALOG_ID, COLLECTION_ID, *groups)
     printFeatureId(response)
 }
 
@@ -181,7 +172,7 @@ fun print_result(result: ConcurrentHashMap<String, NakshaFeature>) {
 fun performance_demo(storage: IStorage) {
     // We read all features.
     var startNanos = Platform.currentNanos()
-    val all_response = read_all_features(storage, MAP_ID, COLLECTION_ID)
+    val all_response = read_all_features(storage, CATALOG_ID, COLLECTION_ID)
     printMeasure("Read ${all_response.length} features", all_response.length, startNanos)
 
     // Process all features by partitions in parallel.
@@ -194,18 +185,10 @@ fun performance_demo(storage: IStorage) {
     val properties = feature.properties.proxy(FooBuilder::class)
     properties.name = "Eliot"
     println("Insert a new feature '${feature.id}'")
-    storage.newWriteSession().use { session ->
-        val request = WriteRequest()
-        request.add(Write().createFeature(MAP_ID, COLLECTION_ID, feature))
-        val response = session.execute(request)
-        check(response is SuccessResponse) {
-            println(response)
-        }
-        session.commit()
-    }
+    writeFeature(storage, CATALOG_ID, COLLECTION_ID, feature)
     println("Inserted another feature, lets read features again, we expect that it is now in the result")
     startNanos = Platform.currentNanos()
-    val new_response = read_all_features(storage, MAP_ID, COLLECTION_ID)
+    val new_response = read_all_features(storage, CATALOG_ID, COLLECTION_ID)
     printMeasure("Read ${new_response.length} features", new_response.length, startNanos)
     result = process_features_in_parallel(new_response)
     print_result(result)

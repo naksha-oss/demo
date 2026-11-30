@@ -1,169 +1,72 @@
--- Setup in IntelliJ as:
--- name: `DEMO@localhost`
--- host: `localhost`
--- port: `5432` (default)
--- database: `postgres` (default)
--- user: `postgres` (default)
--- password: `demopass`
--- NOTE: Under `properties`->`Schemas` enable all databases and all schemas!
-SET SESSION search_path TO demo_map, "naksha~admin", topology, hint_plan, public;
-SET enable_seqscan TO off;
+-- Run one numbered section at a time against the local demo database.
+-- These queries are read-only. nv = 9007199254740991 selects current versions, not historical rows.
+-- Numeric feature IDs are stored in fn (as ordinals); the id column can be NULL for those rows.
 
+-- 1. Initialize (`init`): expect both columns to be true.
+SELECT to_regnamespace('demo_catalog') IS NOT NULL AS catalog_exists,
+       to_regclass('demo_catalog.demo_collection') IS NOT NULL AS collection_exists;
 
+-- 2. Import (`import 2000`): expect 1,000 features in each of the two groups.
+SELECT split_part(tag, ':=', 2)::integer AS group_number,
+       count(*) AS feature_count
+FROM demo_catalog.demo_collection AS f
+CROSS JOIN LATERAL unnest(f.tags) AS tags(tag)
+WHERE f.nv = 9007199254740991
+  AND tag LIKE 'group:=%'
+GROUP BY group_number
+ORDER BY group_number;
 
--- Raw select all data.
-SELECT *
-FROM demo_collection
-LIMIT 10
-;
+-- 3. Parallel import (`import_parallel 2000`): see how rows landed across physical partitions.
+-- The counts should add up to 2,000 if you chose this import on an empty collection.
+SELECT f.tableoid::regclass AS partition_table,
+       count(*) AS feature_count
+FROM demo_catalog.demo_collection AS f
+WHERE f.nv = 9007199254740991
+GROUP BY partition_table
+ORDER BY feature_count DESC, partition_table;
 
-
-
--- How many features do we have?
-SELECT count(*)
-FROM demo_collection
-;
-
-
-
--- Raw select id, geometry, reference-point, tile-id, tags, and feature.
+-- 4. List features (`all_features`): show the total and a sample of 10 decoded features.
+-- Decode the whole row so Naksha can resolve JBON2 reference books and restore materialized fields.
 SELECT
-  id,
-  geo,
-  ref_point,
-  here_tile,
-  tags,
-  feature
-FROM demo_collection
-ORDER BY naksha_tn_feature_number(tn)
-LIMIT 1000;
+  count(*) OVER () AS total_features,
+  "naksha~admin".ordinal_to_fn(f.fn) AS feature_number,
+  "naksha~admin".naksha_feature(f) AS feature
+FROM demo_catalog.demo_collection AS f
+WHERE f.nv = 9007199254740991
+ORDER BY f.fn
+LIMIT 10;
 
+-- 5. Find by group (`find_groups 0 1`): && matches either tag in the array.
+SELECT coalesce(f.id, "naksha~admin".ordinal_to_fn(f.fn)::text) AS id,
+       "naksha~admin".ordinal_to_fn(f.fn) AS feature_number,
+       count(*) OVER () AS total_matches
+FROM demo_catalog.demo_collection AS f
+WHERE f.nv = 9007199254740991
+  AND f.tags && ARRAY['group:=0', 'group:=1']
+ORDER BY f.fn
+LIMIT 10;
 
+-- 6. Find by HERE tile (`find_ref_quad 13.4 52.5 10`): the level-10 tile key is 1460537.
+-- Stored keys are level 15. The inclusive bounds below cover all descendants of that tile.
+-- A zero-row result is normal for randomly generated locations.
+SELECT coalesce(f.id, "naksha~admin".ordinal_to_fn(f.fn)::text) AS id,
+       f.here_tile,
+       "naksha~admin".naksha_ref_point(f.ref_point) AS reference_point
+FROM demo_catalog.demo_collection AS f
+WHERE f.nv = 9007199254740991
+  AND f.here_tile BETWEEN 1495589888 AND 1495590911
+ORDER BY f.here_tile, f.fn;
 
--- Decode select id, action, geometry, reference-point, tile-id, tags, and feature.
-SELECT
-  id,
-  naksha_flags_action_text(flags) as action,
-  naksha_tn_feature_number(tn) as feature_number,
-  naksha_geometry(geo, flags) as geo,
-  naksha_ref_point(ref_point) as ref_point,
-  here_tile,
-  naksha_tags(tags, flags) as tags,
-  naksha_feature(feature, flags) as feature
-FROM demo_collection
-ORDER BY naksha_tn_feature_number(tn)
-LIMIT 1000;
+-- 7. Parallel read/cache (`performance_demo`): see the matching IDs, newest first.
+-- The new feature has name Eliot. The CLI, not this SQL, reports the cache/read timings.
+SELECT coalesce(f.id, "naksha~admin".ordinal_to_fn(f.fn)::text) AS id,
+       "naksha~admin".naksha_feature(f) #>> '{properties,name}' AS name,
+       f.version
+FROM demo_catalog.demo_collection AS f
+WHERE f.nv = 9007199254740991
+  AND coalesce(f.id, "naksha~admin".ordinal_to_fn(f.fn)::text) LIKE '%0000'
+ORDER BY f.version DESC, f.fn;
 
-
-
--- Decode select id, action, geometry, reference-point, tile-id, tags, and feature.
-SELECT
-  id,
-  naksha_flags_action_text(flags) as action,
-  naksha_tn_feature_number(tn) as feature_number,
-  naksha_geometry(geo, flags) as geo,
-  naksha_ref_point(ref_point) as ref_point,
-  here_tile,
-  naksha_tags(tags, flags) as tags,
-  naksha_feature(feature, flags) as feature
-FROM demo_collection
-WHERE (naksha_tags(tags, flags)->>'group')::float8 = 1.0
-ORDER BY naksha_tn_feature_number(tn)
-LIMIT 2000;
-
-
-
--- Show transaction logs, their are just features.
-SELECT id, naksha_tn_version(tn) as version, naksha_feature(feature, flags) as "tx"
-FROM "naksha~admin"."naksha~transactions"
-ORDER BY naksha_tn_version(tn) DESC;
-
-
-
--- Decode select id, action, geometry, reference-point, tile-id, tags, and feature.
---EXPLAIN
-SELECT
-  id,
-  naksha_flags_action_text(flags) as action,
-  naksha_tn_feature_number(tn) as feature_number,
-  naksha_geometry(geo, flags) as geo,
-  naksha_ref_point(ref_point) as ref_point,
-  here_tile,
-  naksha_tags(tags, flags) as tags,
-  naksha_feature(feature, flags) as feature
-FROM demo_collection
-WHERE naksha_tn_version(tn) = 4453739352033117
-ORDER BY naksha_tn_feature_number(tn);
-
-
--- Search for ref-quad-id in tile
--- $1 = 1476395008
--- $2 = 1476460543
---EXPLAIN
-WITH query AS (
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p000" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p001" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p002" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p003" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p004" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p005" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p006" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p007" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p008" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p009" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p010" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p011" WHERE  ((here_tile >= $1 AND here_tile <= $2)))
-), limited AS (
-  SELECT col_num, tn
-  FROM query
-  LIMIT 16777216
-)
-SELECT tn FROM limited;
-
-
-
--- Search for group
--- $2 = 'group'
--- $1 = 0.0
---EXPLAIN
-WITH query AS (
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p000" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p001" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p002" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p003" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p004" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p005" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p006" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p007" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p008" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p009" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p010" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
- UNION ALL
-	(SELECT -1606573927 AS col_num, tn FROM "demo_collection$p011" WHERE  ((naksha_tags(tags, flags)->$2)::float8 = $1))
-), limited AS (
-  SELECT col_num, tn
-  FROM query
-  LIMIT 16777216
-)
-SELECT tn FROM limited;
+-- 8. Clear (`clear`): expect both columns to be true. No demo table is read here.
+SELECT to_regnamespace('demo_catalog') IS NULL AS catalog_removed,
+       to_regclass('demo_catalog.demo_collection') IS NULL AS collection_removed;

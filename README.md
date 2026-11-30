@@ -1,216 +1,129 @@
 # Naksha Demo
-[This demo](https://github.com/naksha-oss/demo) show the usage of Naksha Storage-Abstraction-Layer. It is currently based upon via `lib-psql`, an implementation using [PostgresQL](https://www.postgresql.org/).
 
-## Running the demo
-You need to have the following software available and setup:
-- [IntelliJ](https://www.jetbrains.com/idea/)
-- [gradle](https://gradle.org/)
-- [docker](https://www.docker.com/)
+This demo shows how to use Naksha's storage abstraction layer with PostgreSQL (`here-naksha-lib-psql`). It uses Naksha `3.0.0-beta.59`, Kotlin `2.4.21`, and Gradle `9.7.0`.
 
-It's recommended to have some database client at hand, for example:
-- [DBeaver](https://dbeaver.io/download/)
+## Set up the demo
 
-Ones this is the case, you can clone this repository.
+Install a JDK (17 or later; 25 recommended) to launch the Gradle wrapper, and Docker to run the database. The build uses JDK 25 for the Gradle daemon and JDK 23 to compile and run the demo. Gradle detects local JDKs and can download missing toolchains. You don't need a separate Gradle installation.
 
-### Clone anonymously _(HTTPS)_:
 ```bash
-  mkdir -p ~/naksha-oss || exit 1
-mkdir -p ~/naksha-oss/demo || exit 1
-cd ~/naksha-oss/demo || exit 1
 git clone https://github.com/naksha-oss/demo.git
+cd demo
 ```
 
-### Clone with personal account _(SSH)_:
+While beta.59 is rolling out to Maven Central, Gradle looks for Naksha modules in Maven Local first (normally `~/.m2/repository`), then in Maven Central. Publish beta.59 to Maven Local from the Naksha checkout if you don't already have it. No Artifactory credentials are needed. Once beta.59 is on Central, set `nakshaUseMavenLocal=false` in `~/.gradle/gradle.properties` or pass `-PnakshaUseMavenLocal=false` to bypass local artifacts.
+
 ```bash
-  mkdir -p ~/naksha-oss || exit 1
-mkdir -p ~/naksha-oss/demo || exit 1
-cd ~/naksha-oss/demo || exit 1
-git clone git@github.com:naksha-oss/demo.git
+./gradlew assemble
 ```
 
-### Setup IntelliJ
-After checking out, open IntelliJ and import the project using the following steps:
+On Windows, use `gradlew.bat` instead of `./gradlew`.
 
-![File->Project from Existing Source](docs/open_1.png)
-![Select ~/naksha-oss/demo](docs/open_2.png)
-![Select Import from existing external model->Gradle](docs/open_3.png)
+### IDEs (optional)
+
+Open the directory containing `settings.gradle.kts` as a Gradle project. In IntelliJ IDEA or Android Studio, use the Gradle wrapper and delegate builds and runs to Gradle. In VS Code or Eclipse, import the project with Gradle support or run the wrapper from the IDE terminal. Kotlin editing and debugging support depends on the IDE and its Kotlin plugin. After updating an existing checkout, reload the Gradle project. If your IDE requires a Gradle JVM setting, choose JDK 25.
+
+![File → Project from Existing Source](docs/open_1.png)
+![Select the demo directory](docs/open_2.png)
+![Import from external model → Gradle](docs/open_3.png)
 ![Trust the project](docs/open_4.png)
 
-Optionally, increase the console cyclic buffer size to `1048576` KiB:
+## Start PostgreSQL
 
-![Increase console cyclic buffer size to 1048576 KiB](docs/optional.png)
-
-### Finally
-Now you can open this [README](README.md) file in _IntelliJ_ and execute the demo code, like starting your own database and run the demo code.
-
-## Database
-To run this demo, first create and start a specific PostgresQL docker container. It is recommended to keep you database locally available, so you can restart it and review the content for debugging purpose:
-
-### Create docker container
-Naksha maintains a special PostgresQL database image, that is compatible with what AWS Aurora offers in regard to Naksha `lib-psql` demands. To start such a pseudo Aurora, just use the following command:
+Run the PostgreSQL 18 image used by Naksha, with the required PostGIS and PLV8 extensions. Use a fresh data directory; do not reuse the data directory from the PostgreSQL 16 demo. Port 5432 must be free on your machine.
 
 ```bash
-  export IMG=ghcr.io/naksha-oss/naksha-postgres:v16.2-r4
-mkdir -p ~/demo
-mkdir -p ~/demo/pg_data
-mkdir -p ~/demo/pg_temp
-docker pull $IMG
-docker run --name demo_pg \
-       -v ~/demo/pg_data:/usr/local/pgsql/data \
-       -v ~/demo/pg_temp:/usr/local/pgsql/temp \
-       -p 0.0.0.0:5432:5432 \
-       -e PGPASSWORD=demopass \
-       -d $IMG
+mkdir -p "$HOME/demo/pg18_data"
+docker run --name demo_pg18 \
+  -v "$HOME/demo/pg18_data:/usr/local/pgsql/data" \
+  -p 127.0.0.1:5432:5432 \
+  -e PGUSER=postgres \
+  -e PGDATABASE=postgres \
+  -e PGPASSWORD=demopass \
+  -d ghcr.io/naksha-oss/naksha-postgres:v18.6-rc1
 ```
 
-This command creates a directory `demo` in you home directory _(`~/demo`)_ in which the database will store the data. So, this means, when you shut down the docker, the data is still available. It allows you to modify the `postgres.conf` file, and restart the database, if you have some own needs.
+Wait for PostgreSQL to finish initializing (`docker logs demo_pg18`). The database is `postgres` on `localhost:5432`, with user `postgres` and password `demopass`. These are local demo settings from [`storage.json`](src/main/resources/storage.json); scheduled `pg_cron` maintenance is disabled for this demo. You can stop and restart the database with `docker stop demo_pg18` and `docker start demo_pg18`.
 
-The database should now be available as:
-- host: `localhost`
-- port: `5432`
-- database: `postgres`
-- user: `postgres`
-- password: `demopass`
-- JDBC: `jdbc:postgresql://localhost:5432/postgres?user=postgres&password=demopass`
+## Run the examples
 
-### Show running container
+Start PostgreSQL first. In IntelliJ IDEA, open this README in the Markdown editor and click the **Run** triangle in the gutter next to the example you want to execute. If the triangle isn't shown, enable **Show gutter icons for running commands** in the Markdown settings, or paste that example into IntelliJ's Terminal from the `demo` directory.
+
+Run **Initialize** first, then choose **Import features** or **Import features in parallel**. Once data is loaded, you can run the read and performance examples in any order.
+
+To inspect the results in IntelliJ, open [`DEMO.sql`](DEMO.sql), attach it to the local PostgreSQL data source, and run the matching numbered statement under the caret. Run one statement at a time, not the whole file: the import examples are alternatives, and the cleanup check belongs after `clear`.
+
+### Initialize the demo
+
+Creates `demo_catalog` and its `demo_collection` collection with 12 partitions. Run this once before importing data.
+
 ```bash
-  docker ps
+./gradlew run --args=init
 ```
 
-### Stop container
+### Import features
+
+Generates 2,000 random features with IDs `0` through `1999` and inserts them in one transaction. Each block of 1,000 features gets a group tag, starting at group `0`.
+
 ```bash
-  docker stop demo_pg
+./gradlew run --args="import 2000"
 ```
 
-### Modify Postgres Config
+### Import features in parallel
+
+An alternative to the serial import. It splits writes by partition and runs them concurrently. Use an empty collection: both import commands generate the same IDs for a given count.
+
 ```bash
-  cd ~/demo/pg_data
-vim postgresql.conf
+./gradlew run --args="import_parallel 2000"
 ```
 
-### Start container
+### List all features
+
+Reads the collection and prints the result count and each feature's tuple number, rather than its full JSON. After either import above, expect 2,000 results if no other writes have run.
+
 ```bash
-  docker start demo_pg
+./gradlew run --args=all_features
 ```
 
-## Example
-This is a simple demo, just review the [main](src/main/kotlin/Main.kt) source.
+### Find features by group
 
-## Links
+Prints the IDs and feature numbers for features tagged with group `0` **or** group `1`. Pass one group number to query just that group.
+
+```bash
+./gradlew run --args="find_groups 0 1"
+```
+
+### Find features by HERE tile
+
+Finds features whose reference point falls in the HERE tile containing the given **longitude, latitude, and tile level**, in that order. This example uses a level-10 tile near Berlin. The imported locations are random, so zero matches is normal.
+
+```bash
+./gradlew run --args="find_ref_quad 13.4 52.5 10"
+```
+
+### Run the parallel read and cache demo
+
+Times a collection read and parallel feature loading through Naksha's cache, then prints the IDs ending in `0000`. It inserts one matching feature and repeats the read so you can see the new feature in the results. Each run adds a feature to the collection.
+
+```bash
+./gradlew run --args=performance_demo
+```
+
+### Clear the demo data
+
+Deletes `demo_catalog` and its data. Run **Initialize** again before importing or querying.
+
+```bash
+./gradlew run --args=clear
+```
+
+See [`Main.kt`](src/main/kotlin/Main.kt) for the commands, [`ViewDemo.kt`](src/main/kotlin/ViewDemo.kt) for a layered read over two existing collections, and [`DEMO.sql`](DEMO.sql) for queries that inspect the stored data.
+
+## Use Naksha in your own project
+
+For Gradle, use this demo's [`settings.gradle.kts`](settings.gradle.kts), [`build.gradle.kts`](build.gradle.kts), and [`gradle/libs.versions.toml`](gradle/libs.versions.toml) as a reference. For Maven, declare the JVM publications (for example, `io.github.naksha-oss:here-naksha-lib-psql-jvm:3.0.0-beta.59`). Geo, JBON, and the storage model are now included in `here-naksha-lib-base`.
+
 - [Naksha v3 source code](https://github.com/heremaps/naksha/tree/v3)
-- [Naksha Documentation](https://heremaps.github.io/naksha/)
-- [Naksha @ Maven Central](https://central.sonatype.com/search?q=naksha-oss)
-- [Naksha Docker Containers](https://github.com/naksha-oss?tab=packages)
-  - [Naksha PostgresQL Docker](https://github.com/users/naksha-oss/packages/container/package/naksha-postgres)
-- [This](https://github.com/naksha-oss/demo)
-
-## Artifacts
-Naksha is an open source projects, the artifacts can be found on [Maven Central](https://central.sonatype.com/):
-
-- [lib-base](https://central.sonatype.com/artifact/io.github.naksha-oss/here-naksha-lib-base)
-- [lib-diff](https://central.sonatype.com/artifact/io.github.naksha-oss/here-naksha-lib-diff)
-- [lib-geo](https://central.sonatype.com/artifact/io.github.naksha-oss/here-naksha-lib-geo)
-- [lib-jbon](https://central.sonatype.com/artifact/io.github.naksha-oss/here-naksha-lib-jbon)
-- [lib-model](https://central.sonatype.com/artifact/io.github.naksha-oss/here-naksha-lib-model)
-- [lib-psql](https://central.sonatype.com/artifact/io.github.naksha-oss/here-naksha-lib-psql)
-
-## Setup your own project
-To setup your own project, you need gradle or maven, then follow these instructions:
-
-### Gradle - Configuration
-Create a file `gradle/libs.versions.toml`:
-```toml
-[versions]
-naksha = "3.0.0-beta.24"
-kotlin = "2.1.20"
-
-[libraries]
-naksha_lib_base = { module = "io.github.naksha-oss:here-naksha-lib-base", version.ref = "naksha" }
-naksha_lib_diff = { module = "io.github.naksha-oss:here-naksha-lib-diff", version.ref = "naksha" }
-naksha_lib_geo = { module = "io.github.naksha-oss:here-naksha-lib-geo", version.ref = "naksha" }
-naksha_lib_jbon = { module = "io.github.naksha-oss:here-naksha-lib-jbon", version.ref = "naksha" }
-naksha_lib_model = { module = "io.github.naksha-oss:here-naksha-lib-model", version.ref = "naksha" }
-
-# Implementation of lib-model:
-naksha_lib_psql = { module = "io.github.naksha-oss:here-naksha-lib-psql", version.ref = "naksha" }
-
-[plugins]
-
-[bundles]
-naksha_libs = [
-    "naksha_lib_base",
-    "naksha_lib_diff",
-    "naksha_lib_geo",
-    "naksha_lib_jbon",
-    "naksha_lib_model",
-]
-naksha_impl = [
-    "naksha_lib_psql"
-]
-```
-
-Then include from this version config-file:
-```kotlin
-repositories {
-  mavenLocal()
-  mavenCentral()
-}
-dependencies {
-    implementation(kotlin("stdlib"))
-    implementation(libs.bundles.naksha.libs)
-    implementation(libs.bundles.naksha.impl)
-    implementation(libs.bundles.logging)
-}
-```
-
-### Maven - Configuration
-```xml
-<?xml version="1.0" encoding="UTF-8"?>
-<project xmlns="http://maven.apache.org/POM/4.0.0"
-         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
-         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
-  <properties>
-      <naksha.group>io.github.naksha-oss</naksha.group>
-      <naksha.version>3.0.0-beta.24</naksha.version>
-  </properties>
-  <dependencies>
-    <!-- Naksha-API -->
-    <dependency>
-        <groupId>${naksha.group}</groupId>
-        <artifactId>here-naksha-lib-base</artifactId>
-        <version>${naksha.version}</version>
-    </dependency>
-    <dependency>
-        <groupId>${naksha.group}</groupId>
-        <artifactId>here-naksha-lib-base</artifactId>
-        <version>${naksha.version}</version>
-    </dependency>
-    <dependency>
-        <groupId>${naksha.group}</groupId>
-        <artifactId>here-naksha-lib-diff</artifactId>
-        <version>${naksha.version}</version>
-    </dependency>
-    <dependency>
-        <groupId>${naksha.group}</groupId>
-        <artifactId>here-naksha-lib-geo</artifactId>
-        <version>${naksha.version}</version>
-    </dependency>
-    <dependency>
-        <groupId>${naksha.group}</groupId>
-        <artifactId>here-naksha-lib-jbon</artifactId>
-        <version>${naksha.version}</version>
-    </dependency>
-    <dependency>
-        <groupId>${naksha.group}</groupId>
-        <artifactId>here-naksha-lib-model</artifactId>
-        <version>${naksha.version}</version>
-    </dependency>
-    <dependency>
-        <groupId>${naksha.group}</groupId>
-        <artifactId>here-naksha-lib-psql</artifactId>
-        <version>${naksha.version}</version>
-    </dependency>
-  </dependencies>
-</project>
-```
+- [Naksha documentation](https://heremaps.github.io/naksha/)
+- [Public Naksha releases on Maven Central](https://central.sonatype.com/search?q=naksha-oss)
+- [Naksha PostgreSQL container images](https://github.com/users/naksha-oss/packages/container/package/naksha-postgres)
